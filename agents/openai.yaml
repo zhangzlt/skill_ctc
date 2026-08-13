@@ -1,0 +1,4 @@
+interface:
+  display_name: "CTC 对话开票草稿"
+  short_description: "从自然语言提取合同与字段，校验后创建可编辑发票草稿"
+  default_prompt: "使用 $ctc-invoice-skill 根据当前及此前对话提取合同号、金额、票种和其他明确字段；有冲突先确认，否则校验合同、复用最低优先级历史字段、防重复并只保存草稿，最后返回可修改链接。"
