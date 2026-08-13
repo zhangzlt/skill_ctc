@@ -823,6 +823,66 @@ class ConversationalDraftScenarios(unittest.TestCase):
         )
         self.assertEqual([item["itemId"] for item in selected], ["I-2"])
 
+    def test_52_latest_source_prefers_effective_over_other_non_draft(self):
+        client = RecordingClient()
+        rows = [
+            {"contractNo": "HT-1", "applicationType": "INVOICING",
+             "applicationCode": "FP-UNDER-BILLING", "invoiceStatus": "UNDER_BILLING",
+             "applicationTime": "2026-07-22 16:00:00"},
+            {"contractNo": "HT-1", "applicationType": "INVOICING",
+             "applicationCode": "FP-EFFECTIVE", "invoiceStatus": "EFFECTIVE",
+             "applicationTime": "2026-07-21 10:00:00"},
+            {"contractNo": "HT-1", "applicationType": "INVOICING",
+             "applicationCode": "FP-DRAFT", "invoiceStatus": "DRAFT",
+             "applicationTime": "2026-08-01 10:00:00"},
+        ]
+        client.post_handler = lambda path, body: {
+            "total": len(rows), "result": rows}
+        picked = ctc.latest_non_draft_invoice(client, "HT-1")
+        # 最新非草稿是 UNDER_BILLING，但应优先选中已生效的 EFFECTIVE。
+        self.assertEqual(picked["applicationCode"], "FP-EFFECTIVE")
+
+    def test_53_conversation_payload_renames_not_keeps_source_item_list(self):
+        client = RecordingClient()
+        source = {
+            "basic": {"applicationCode": "FP-SRC", "contractNo": "HT-1",
+                       "billingType": "Z", "selfLegalCode": "LEGAL-1",
+                       "currency": "CNY", "taxRate": "TAX_13"},
+            "main": {
+                "billingType": "Z",
+                "invoiceTitle": "历史抬头",
+                "invoiceApplyItemList": [
+                    {"invoiceProductName": "服务", "productNumber": 1,
+                     "unitPrice": 100, "totalAmount": 100, "taxRate": "TAX_13"}
+                ],
+            },
+            "orderItems": [make_order(amount=100)],
+        }
+        contract = {"contractNo": "HT-1", "contractTitle": "测试", "invoiceAmountRemain": 1000}
+        current = {"itcode": "tester", "realName": "测试"}
+        with mock.patch.object(ctc, "contract_trade_info", return_value={
+            "selfLegalCode": "LEGAL-1", "selfLegalName": "法人", "currency": "CNY",
+            "taxRate": "TAX_13", "customerNo": "C1", "customerName": "客户"}), mock.patch.object(
+            ctc, "legal_billing_types", return_value=["Z"]), mock.patch.object(
+            ctc, "contract_order_invoice_list", return_value=[make_order(wait_make=1000)]), mock.patch.object(
+            ctc, "order_item_details", return_value={}), mock.patch.object(
+            ctc, "build_order_items", return_value=[make_order(wait_make=1000)]), mock.patch.object(
+            ctc, "choose_total_amount_item", return_value=[make_order(wait_make=1000)]), mock.patch.object(
+            ctc, "compute_split", return_value={"preOpeningAmount": 0, "splitItemList": [
+                {"saleInfoNumber": "S-1", "invoiceType": "CONVENTION", "itemAmount": 100}]}):
+            payload, title, warnings = ctc.build_conversation_payload(
+                client, "HT-1", contract, current, source,
+                total=decimal.Decimal("100"), billing_type="Z", user_fields={},
+            )
+        main = payload["invoiceApplySaveMainReqDTO"]
+        # 源字段 invoiceApplyItemList 必须被改名，不得残留。
+        self.assertNotIn("invoiceApplyItemList", main)
+        self.assertIn("invoiceApplyItemSaveList", main)
+        self.assertEqual(
+            main["invoiceApplyItemSaveList"][0]["invoiceProductName"], "服务"
+        )
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

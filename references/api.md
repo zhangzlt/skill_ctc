@@ -166,6 +166,11 @@
 
 `basicRespDTO.billingType` 取值:`Z` 纸质专票、`P` 纸质普票、`A` 电子专票、`E` 电子普票、`X` 形式发票。
 
+> **字段名映射(重要)**:`editData` 读接口返回的商品行字段名为 `mainRespDTO.invoiceApplyItemList`；
+> 而保存接口 `/admin-api/invoice/save` 的商品行字段名为 `invoiceApplySaveMainReqDTO.invoiceApplyItemSaveList`。
+> 两组是同一组商品行数据的不同命名(读/写方向不同)，脚本在复用历史字段时必须“改名”而非“新增”，
+> 避免把历史的 `invoiceApplyItemList` 一并留在保存请求载荷里造成字段重复/错配。
+
 ## 销售明细与系统拆分
 
 ### 合法票种
@@ -349,6 +354,10 @@ http://10.0.5.246:10100/#/invoice?contractNo=<合同号>&applicationCode=<新编
 ```
 
 `<合同号>` 与 `<新编号>` 需 URL 编码。也可以从草稿列表点"修改"进入 `/invoice/invoiceCreate?contractNo=<合同号>&type=edit`。
+
+## 源发票选择规则
+
+复用模板应优先选择该合同下 `applicationTime` 最新的 **已生效(EFFECTIVE)** 开票申请；仅当不存在已生效发票时，才退回选择最新的非草稿发票。`DRAFT`、`REJECTED`、`UNDER_APPROVAL`、`UNDER_BILLING`、`EFFECTIVE_REVERSAL` 等状态不作为首选模板。
 
 ## 不在本技能范围的接口
 

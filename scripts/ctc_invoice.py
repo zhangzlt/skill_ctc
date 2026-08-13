@@ -416,17 +416,18 @@ def contract_order_invoice_list(
 def latest_non_draft_invoice(
     client: CTCClient, contract_no: str
 ) -> Optional[Dict[str, Any]]:
-    """在合同的开票列表里按 applicationTime 倒序选第一张非草稿发票(applicationType=INVOICING)。
-    无结果返回 None。"""
+    """在合同的开票列表里选最新一张已生效(EFFECTIVE)发票作为复用模板；
+    无已生效发票时退回选最新非草稿发票；无结果返回 None。"""
     rows = list_invoice_rows(client, contract_no)
-    candidates = [row for row in rows if str(row.get("invoiceStatus") or "") != "DRAFT"]
-    if not candidates:
+    effective = [row for row in rows if str(row.get("invoiceStatus") or "") == "EFFECTIVE"]
+    pool = effective if effective else [row for row in rows if str(row.get("invoiceStatus") or "") != "DRAFT"]
+    if not pool:
         return None
-    candidates.sort(
+    pool.sort(
         key=lambda row: str(row.get("applicationTime") or ""),
         reverse=True,
     )
-    return candidates[0]
+    return pool[0]
 
 
 def order_item_details(
@@ -1829,10 +1830,20 @@ def build_conversation_payload(
     # priority and therefore fills only fields still empty after contract data.
     if source:
         fill_missing(basic, source.get("basic") or {})
+        # 申请名称后端要求全租户唯一，绝不能复用源发票名称（否则触发"已存在"错误）。
+        # 强制清空，由下方时间戳命名逻辑生成全新名称。
+        basic["applicationTitle"] = ""
         source_main = copy.deepcopy(dict(source.get("main") or {}))
-        if "invoiceApplyItemList" in source_main and "invoiceApplyItemSaveList" not in source_main:
-            source_main["invoiceApplyItemSaveList"] = source_main["invoiceApplyItemList"]
+        # editData 的历史字段名是 invoiceApplyItemList，保存请求字段名是 invoiceApplyItemSaveList。
+        # 必须“改名”而非“新增”：pop 掉源字段，避免旧商品行残留进最终 payload 导致重复/错配。
+        if "invoiceApplyItemList" in source_main:
+            if "invoiceApplyItemSaveList" not in source_main:
+                source_main["invoiceApplyItemSaveList"] = source_main.pop("invoiceApplyItemList")
+            else:
+                source_main.pop("invoiceApplyItemList", None)
         fill_missing(main, source_main)
+        # 双重保险：最终 main 里不允许残留历史字段 invoiceApplyItemList。
+        main.pop("invoiceApplyItemList", None)
 
     if billing_type and billing_type not in allowed:
         labels = ", ".join(f"{x}({BILLING_TYPE_LABELS.get(x, x)})" for x in allowed)
@@ -1892,6 +1903,16 @@ def build_conversation_payload(
 
     sale_rows = contract_order_invoice_list(client, contract_no)
     sale_numbers = [str(row.get("saleInfoNumber")) for row in sale_rows if row.get("saleInfoNumber")]
+    # 合同交易信息可能不带税率(如“无案例编制”类合同 taxRate 为空)，导致后续保存接口 NPE 报 CTC 999。
+    # 税率兜底：合同交易信息为空时，回退取销售信息列表里任一条明细的 taxRate(税码,如 TAX_6)。
+    # 注意：main.invoiceTaxRate 是 BigDecimal 数值税率字段，不可填入税码字符串，保持 None 即可。
+    if not basic.get("taxRate"):
+        for row in sale_rows:
+            if row.get("taxRate"):
+                basic["taxRate"] = str(row["taxRate"])
+                for line in main.get("invoiceApplyItemSaveList") or []:
+                    line["taxRate"] = str(row["taxRate"])
+                break
     details = order_item_details(client, sale_numbers)
     fresh_items = build_order_items(sale_rows, details)
     selected = choose_total_amount_item(fresh_items, total, sales_item_id)
@@ -1979,10 +2000,11 @@ def new_draft(
     current = current_user(client)
 
     rows = list_invoice_rows(client, contract_no)
-    non_draft = [r for r in rows if r.get("invoiceStatus") != "DRAFT"]
-    non_draft.sort(key=lambda r: r.get("applicationTime", ""), reverse=True)
+    effective = [r for r in rows if r.get("invoiceStatus") == "EFFECTIVE"]
+    latest = effective if effective else [r for r in rows if r.get("invoiceStatus") != "DRAFT"]
+    latest.sort(key=lambda r: r.get("applicationTime", ""), reverse=True)
 
-    source_code = str(non_draft[0].get("applicationCode") or "") if non_draft else ""
+    source_code = str(latest[0].get("applicationCode") or "") if latest else ""
     bundle = source_bundle(client, source_code) if source_code else None
     fields = dict(user_fields or {})
     payload, application_title, warnings = build_conversation_payload(
